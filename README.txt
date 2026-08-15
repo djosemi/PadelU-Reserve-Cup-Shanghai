@@ -105,3 +105,10 @@ v16 update:
 - While a tie is incomplete, the app shows On going and, when possible, Provisional Winner.
 - Once all results are complete, the app shows Winner and advances the team.
 - Bracket, results tables, consolation bracket and round exports use the same logic.
+
+
+v17 update:
+- Consolation Final is now a single round, not home & away.
+- Consolation Final has exactly three matches, one per level, each best of three sets.
+- Home/away point factor is not used in Consolation Final.
+- Existing stored results are preserved by migrating the old consolation final leg data into the new single-round format when possible.

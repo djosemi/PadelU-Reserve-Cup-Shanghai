@@ -1069,6 +1069,17 @@ function newTie(id, aId="", bId="", stage="qf"){
   };
 }
 
+function newSingleFinal(id="final", aId="", bId=""){
+  return {
+    id,
+    aId,
+    bId,
+    scores:Object.fromEntries(LEVELS.map(l=>[l,blankScore()])),
+    decider:{needed:false,winnerId:""},
+    winnerId:""
+  };
+}
+
 function defaultState(){
   return {
     settings:{homePts:1, awayPts:1.5},
@@ -1080,10 +1091,10 @@ function defaultState(){
       newTie("qf4","sifec","oneeast","qf")
     ],
     sf:[newTie("sf1","","","sf"), newTie("sf2","","","sf")],
-    final:{id:"final", aId:"", bId:"", scores:Object.fromEntries(LEVELS.map(l=>[l,blankScore()])), decider:{needed:false,winnerId:""}, winnerId:""},
+    final:newSingleFinal("final","",""),
     consolation:{
       sf:[newTie("csf1","","","consolation"), newTie("csf2","","","consolation")],
-      final:newTie("cfinal","","","consolation-final")
+      final:newSingleFinal("cfinal","","")
     },
     round:"qf"
   };
@@ -1095,7 +1106,7 @@ function loadState(){
     const saved = JSON.parse(localStorage.getItem("reserveCupV9Firebase"));
     if(saved && saved.teams && saved.qf){
       if(!saved.consolation){
-        saved.consolation={sf:[newTie("csf1","","","consolation"), newTie("csf2","","","consolation")], final:newTie("cfinal","","","consolation-final")};
+        saved.consolation={sf:[newTie("csf1","","","consolation"), newTie("csf2","","","consolation")], final:newSingleFinal("cfinal","","")};
       }
       return saved;
     }
@@ -1145,6 +1156,73 @@ function enforceFixedQFBracket(){
     qf.legs[1].awayId = a;
     state.qf[index] = qf;
   });
+}
+
+
+function scoreFillCount(score){
+  if(!score) return 0;
+  let count = 0;
+  ["s1","s2","s3"].forEach(k=>{
+    if(score[k] && score[k].a !== "") count++;
+    if(score[k] && score[k].b !== "") count++;
+  });
+  return count;
+}
+
+function cloneScore(score){
+  const out = blankScore();
+  if(!score) return out;
+  ["s1","s2","s3"].forEach(k=>{
+    out[k].a = score[k]?.a ?? "";
+    out[k].b = score[k]?.b ?? "";
+  });
+  return out;
+}
+
+function pickBestScore(scores){
+  let best = null;
+  let bestCount = -1;
+  (scores || []).forEach(score=>{
+    const count = scoreFillCount(score);
+    const completeBonus = isMatchComplete(score) ? 100 : 0;
+    if(count + completeBonus > bestCount){
+      best = score;
+      bestCount = count + completeBonus;
+    }
+  });
+  return cloneScore(best);
+}
+
+function ensureConsolationFinalSingle(){
+  if(!state.consolation){
+    state.consolation = {
+      sf:[newTie("csf1","","","consolation"), newTie("csf2","","","consolation")],
+      final:newSingleFinal("cfinal","","")
+    };
+  }
+  const current = state.consolation.final;
+  if(!current || !current.scores){
+    const migrated = newSingleFinal("cfinal", current?.aId || "", current?.bId || "");
+    if(current?.legs){
+      LEVELS.forEach(level=>{
+        migrated.scores[level] = pickBestScore([
+          current.legs?.[0]?.scores?.[level],
+          current.legs?.[1]?.scores?.[level]
+        ]);
+      });
+    }
+    if(current?.decider) migrated.decider = {needed:false,winnerId:current.decider.winnerId || ""};
+    migrated.winnerId = current?.winnerId || "";
+    state.consolation.final = migrated;
+  }else{
+    state.consolation.final.id = "cfinal";
+    state.consolation.final.decider = state.consolation.final.decider || {needed:false,winnerId:""};
+    LEVELS.forEach(level=>{
+      if(!state.consolation.final.scores[level]){
+        state.consolation.final.scores[level] = blankScore();
+      }
+    });
+  }
 }
 
 function updateWindowState(){ window.state = state; }
@@ -1333,8 +1411,7 @@ function syncTieLegs(tieObj){
   tieObj.legs[1].homeId=tieObj.bId; tieObj.legs[1].awayId=tieObj.aId;
 }
 
-function calcFinal(){
-  const f=state.final;
+function calcSingleFinal(f){
   let winsA=0, winsB=0, completedMatches=0;
   LEVELS.forEach(level=>{
     const score = f.scores[level];
@@ -1356,6 +1433,15 @@ function calcFinal(){
   return {winsA,winsB,winnerId:f.winnerId,provisionalWinnerId,isComplete,completedMatches,totalMatches:LEVELS.length,deciderNeeded:f.decider.needed};
 }
 
+function calcFinal(){
+  return calcSingleFinal(state.final);
+}
+
+function calcConsolationFinal(){
+  ensureConsolationFinalSingle();
+  return calcSingleFinal(state.consolation.final);
+}
+
 function calculateAll(){
   state.qf.forEach(calcTie);
   state.sf[0].aId=state.qf[0].winnerId||"";
@@ -1371,9 +1457,7 @@ function calculateAll(){
   state.final.bId=state.sf[1].winnerId||"";
   calcFinal();
 
-  if(!state.consolation){
-    state.consolation={sf:[newTie("csf1","","","consolation"), newTie("csf2","","","consolation")], final:newTie("cfinal","","","consolation-final")};
-  }
+  ensureConsolationFinalSingle();
   const qfLosers = state.qf.map(loserOf);
   state.consolation.sf[0].aId=qfLosers[0]||"";
   state.consolation.sf[0].bId=qfLosers[1]||"";
@@ -1383,8 +1467,7 @@ function calculateAll(){
   state.consolation.sf.forEach(calcTie);
   state.consolation.final.aId=state.consolation.sf[0].winnerId||"";
   state.consolation.final.bId=state.consolation.sf[1].winnerId||"";
-  syncTieLegs(state.consolation.final);
-  calcTie(state.consolation.final);
+  calcConsolationFinal();
 }
 
 function applyManualBracket(){
@@ -1440,8 +1523,7 @@ function renderRound(){
         </div>
       </div>
       ${csf.map((m,i)=>renderTieEditor(m,i)).join("")}
-      <div class="round-title"><h2>Consolation Final</h2><span class="pill gold">Winner of consolation bracket</span></div>
-      ${cf.map((m,i)=>renderTieEditor(m,i)).join("")}
+      ${renderConsolationFinalEditor()}
     `;
   }else{
     const list = state.round==="qf" ? state.qf : state.sf;
@@ -1630,6 +1712,65 @@ function renderFinalLevel(level){
   `;
 }
 
+
+function renderConsolationFinalEditor(){
+  ensureConsolationFinalSingle();
+  const f=state.consolation.final;
+  const c=calcConsolationFinal();
+  return `
+    <div class="round-title">
+      <h2>Consolation Final</h2>
+      <div class="round-actions">
+        <span class="pill gold">Single round · 3 matches · no home/away factor</span>
+      </div>
+    </div>
+    <div class="matchup">
+      <div class="matchup-head">
+        <div>
+          <div class="matchup-title">${esc(team(f.aId).name)} vs ${esc(team(f.bId).name)}</div>
+          <div class="matchup-sub">Three matches · best of three sets each · no home/away points</div>
+        </div>
+        <span class="pill ${c.winnerId?"gold":"blue"}">${c.winnerId ? `Winner: ${esc(team(c.winnerId).name)}` : c.provisionalWinnerId ? `On going · Provisional Winner: ${esc(team(c.provisionalWinnerId).name)}` : "On going"}</span>
+      </div>
+      <div class="levels">
+        ${LEVELS.map(level=>renderConsolationFinalLevel(level)).join("")}
+      </div>
+      <div class="summary">
+        <div class="metric"><div class="n">${c.winsA}</div><div class="k">${esc(team(f.aId).name)} match wins</div></div>
+        <div class="metric"><div class="n">${c.winsB}</div><div class="k">${esc(team(f.bId).name)} match wins</div></div>
+        <div class="metric"><div class="n">${c.completedMatches}/${c.totalMatches}</div><div class="k">Results completed</div></div>
+        <div class="metric"><div class="n">${c.winnerId ? esc(team(c.winnerId).name) : c.provisionalWinnerId ? esc(team(c.provisionalWinnerId).name) : "TBD"}</div><div class="k">${c.isComplete ? "Winner" : "Provisional Winner"}</div></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderConsolationFinalLevel(level){
+  const f=state.consolation.final;
+  const score=f.scores[level];
+  const r=calcMatch(score);
+  const winnerId=r.winner==="a" ? f.aId : r.winner==="b" ? f.bId : "";
+  return `
+    <div class="level-box">
+      <div class="level-top">
+        <div class="level-name">${level}</div>
+        <span class="pill ${r.winner?"green":"blue"}">${r.winner ? `${esc(team(winnerId).name)} wins` : "Pending"}</span>
+      </div>
+      <div class="sets-grid">
+        <div></div>
+        <div class="set-title">Set 1</div>
+        <div class="set-title">Set 2</div>
+        <div class="set-title">Set 3 / STB</div>
+        <div class="team-label">${esc(team(f.aId).name)}</div>
+        ${["s1","s2","s3"].map(s=>`<div class="set-pair"><input type="number" min="0" value="${score[s].a}" onchange="setScore(state.consolation.final.scores['${level}'],'${s}','a',this.value)"><input type="number" min="0" value="${score[s].b}" onchange="setScore(state.consolation.final.scores['${level}'],'${s}','b',this.value)"></div>`).join("")}
+        <div class="team-label">${esc(team(f.bId).name)}</div>
+        <div></div><div></div><div></div>
+      </div>
+      <div class="winner-note ${r.winner?"win":""}">Score: ${scoreText(score)} · Sets: ${r.label}</div>
+    </div>
+  `;
+}
+
 function renderBracket(){
   calculateAll();
   const grid=document.getElementById("bracketGrid");
@@ -1681,14 +1822,27 @@ function renderFinalBracket(){
   </div></div>`;
 }
 
+function renderConsolationFinalBracket(){
+  ensureConsolationFinalSingle();
+  const f=state.consolation.final;
+  const c=calcConsolationFinal();
+  return `
+    <div class="bracket-match">
+      <div class="top"><span>Consolation Final</span><span>No H/A</span></div>
+      ${renderBracketTeam(team(f.aId), f.aId===c.winnerId, `${c.winsA} wins`)}
+      ${renderBracketTeam(team(f.bId), f.bId===c.winnerId, `${c.winsB} wins`)}
+      <div class="br-foot"><span>3 matches · best of 3 sets · ${c.completedMatches}/${c.totalMatches} results</span><span>${c.winnerId ? "Winner: "+team(c.winnerId).name : c.provisionalWinnerId ? "On going · Provisional Winner: "+team(c.provisionalWinnerId).name : "On going"}</span></div>
+    </div>
+  `;
+}
+
 function renderConsolationBracket(){
   const csf = state.consolation?.sf || [];
-  const cfinal = state.consolation?.final;
   return `<div class="consolation-section">
     <div class="bracket-col-title">Consolation Bracket · QF Losers</div>
     <div class="consolation-grid">
       <div class="bracket-list">${csf.map(m=>renderBracketMatch(m)).join("")}</div>
-      <div class="bracket-list">${cfinal ? renderBracketMatch(cfinal) : ""}</div>
+      <div class="bracket-list">${renderConsolationFinalBracket()}</div>
     </div>
   </div>`;
 }
@@ -1698,7 +1852,7 @@ function roundExportTitle(round){
   if(round==="qf") return {title:"Quarterfinals", sub:"Home & away · detailed results"};
   if(round==="sf") return {title:"Semifinals", sub:"Home & away · detailed results"};
   if(round==="final") return {title:"Final", sub:"One East · title match"};
-  if(round==="consolation") return {title:"Consolation Bracket", sub:"QF losers · consolation semifinals + final"};
+  if(round==="consolation") return {title:"Consolation Bracket", sub:"QF losers · consolation SF + single final"};
   return {title:"Round", sub:"Detailed results"};
 }
 
@@ -1708,7 +1862,6 @@ function getRoundMatches(round){
   if(round==="consolation"){
     const matches = [];
     (state.consolation?.sf || []).forEach((m,i)=>matches.push({match:m, idx:i}));
-    if(state.consolation?.final) matches.push({match:state.consolation.final, idx:0});
     return matches;
   }
   return [];
@@ -1802,6 +1955,39 @@ function renderFinalExport(){
   `;
 }
 
+
+function renderConsolationFinalExport(){
+  ensureConsolationFinalSingle();
+  const f = state.consolation.final;
+  const c = calcConsolationFinal();
+  return `
+    <div class="round-export-match">
+      <div class="round-export-match-head">
+        <span>Consolation Final · Single Round</span>
+        <span>${c.winnerId ? "Winner: " + esc(team(c.winnerId).name) : c.provisionalWinnerId ? "On going · Provisional Winner: " + esc(team(c.provisionalWinnerId).name) : "On going"}</span>
+      </div>
+      <div class="round-export-teams">
+        ${renderExportTeamBlock(team(f.aId), f.aId===c.winnerId, `${c.winsA} wins`)}
+        ${renderExportTeamBlock(team(f.bId), f.bId===c.winnerId, `${c.winsB} wins`)}
+      </div>
+      <div class="round-export-final-grid" style="padding:14px;">
+        ${LEVELS.map(level=>{
+          const score = f.scores[level];
+          const r = calcMatch(score);
+          const winnerId = r.winner==="a" ? f.aId : r.winner==="b" ? f.bId : "";
+          return `
+            <div class="round-export-level" style="grid-template-columns:130px 1fr auto;">
+              <b>${level}</b>
+              <span class="scoreline">${scoreText(score)}</span>
+              <span class="winnerline">${winnerId ? esc(team(winnerId).name) : "Pending"}</span>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
 function buildRoundExportElement(round){
   calculateAll();
   const info = roundExportTitle(round);
@@ -1820,7 +2006,7 @@ function buildRoundExportElement(round){
       <div class="round-export-meta">${esc(info.title)}<br>Detailed Results</div>
     </div>
     <div class="round-export-list ${round==="qf" || round==="consolation" ? "two-col" : ""}">
-      ${round==="final" ? renderFinalExport() : getRoundMatches(round).map(({match,idx})=>renderExportTie(match,idx)).join("")}
+      ${round==="final" ? renderFinalExport() : round==="consolation" ? getRoundMatches(round).map(({match,idx})=>renderExportTie(match,idx)).join("") + renderConsolationFinalExport() : getRoundMatches(round).map(({match,idx})=>renderExportTie(match,idx)).join("")}
     </div>
     <div class="round-export-footer">
       <span>Represent your venue. Support your team. Win the city.</span>
@@ -1953,6 +2139,7 @@ onSnapshot(tournamentRef, (snapshot)=>{
       remoteLoaded = true;
       normalizeTeamsToLatest();
       enforceFixedQFBracket();
+      ensureConsolationFinalSingle();
       calculateAll();
       render();
       isApplyingRemote = false;
@@ -1983,6 +2170,7 @@ onSnapshot(tournamentRef, (snapshot)=>{
 function render(){
   normalizeTeamsToLatest();
   enforceFixedQFBracket();
+  ensureConsolationFinalSingle();
   updateWindowState();
   updateAuthUI();
   document.getElementById("homePts").value=state.settings.homePts;
